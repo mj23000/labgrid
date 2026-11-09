@@ -1,47 +1,33 @@
 import asyncio
-from contextvars import ContextVar
+import warnings
+import weakref
 
 
-_loop: ContextVar["asyncio.AbstractEventLoop | None"] = ContextVar("_loop", default=None)
-_last_created_loop: ContextVar["asyncio.AbstractEventLoop | None"] = ContextVar("_last_created_loop:", default=None)
+_created_loops = weakref.WeakSet()
 
 
 def ensure_event_loop(external_loop=None):
     """Get the event loop for this thread, or create a new event loop."""
-    # get stashed loop
-    loop = _loop.get()
-
-    # ignore closed stashed loop
-    if loop and loop.is_closed():
-        loop = None
-
     if external_loop:
-        # if a loop is stashed, expect it to be the same as the external one
-        if loop:
-            assert loop is external_loop
-        _loop.set(external_loop)
         return external_loop
 
-    # return stashed loop
-    if loop:
-        return loop
+    with warnings.catch_warnings():
+        # Python < 3.14 warns if no current event loop is set
+        warnings.simplefilter("ignore", DeprecationWarning)
+        try:
+            # the running loop if called from async code, otherwise the thread's current loop
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = None
 
-    try:
-        # if called from async code, try to get current's thread loop
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        # no previous, external or running loop found, create a new one
+    if loop is None or loop.is_closed():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        _created_loops.add(loop)
 
-        # stash new loop
-        _last_created_loop.set(loop)
-
-    # stash loop
-    _loop.set(loop)
     return loop
 
 
 def is_new_loop(loop):
     """Check whether the given loop was created in ensure_event_loop() before."""
-    return loop is _last_created_loop.get()
+    return loop in _created_loops
